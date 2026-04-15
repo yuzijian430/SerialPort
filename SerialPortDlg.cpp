@@ -93,39 +93,72 @@ void CSerialPortDlg::OnBnClickedButtonSend()
 {
     UpdateData(TRUE);
 
-    if (!m_Com.IsConnected())
-    {
-        MessageBox(_T("串口未打开！"), _T("提示"), MB_OK);
+    if (!m_Com.IsConnected()) {
+        MessageBox(_T("串口未打开！"));
         return;
     }
+    if (m_strSend.IsEmpty()) return;
 
-    if (m_strSend.IsEmpty())
-    {
-        MessageBox(_T("请输入发送内容！"), _T("提示"), MB_OK);
-        return;
+    CString exp = m_strSend;
+    CString sendStr;
+
+    // ===================== 自动判断：表达式就计算，文本就直接发 =====================
+    bool isExpression = false;
+    for (int i = 0; i < exp.GetLength(); i++) {
+        if (exp[i] == '+' || exp[i] == '-' || exp[i] == '*' || exp[i] == '/') {
+            isExpression = true;
+            break;
+        }
     }
 
-    DWORD dwWrite = 0;
-    // 转ANSI发送，兼容XCOM
-    CStringA strAnsi(m_strSend);
-    BOOL ret = WriteFile(
-        m_Com.GetComHandle(),
-        strAnsi.GetBuffer(),
-        strAnsi.GetLength(),
-        &dwWrite,
-        nullptr
-    );
-    strAnsi.ReleaseBuffer();
+    if (isExpression) {
+        // --- 发送表达式：自动拼成 表达式=结果 ---
+        double a, b;
+        TCHAR op = 0;
+        int pos = -1;
 
-    if (!ret || dwWrite == 0)
-    {
-        MessageBox(_T("发送失败！"), _T("错误"), MB_OK);
+        for (int i = 0; i < exp.GetLength(); i++) {
+            if (exp[i] == '+' || exp[i] == '-' || exp[i] == '*' || exp[i] == '/') {
+                op = exp[i];
+                pos = i;
+                break;
+            }
+        }
+
+        if (pos != -1) {
+            CString strA = exp.Left(pos);
+            CString strB = exp.Mid(pos + 1);
+            a = _ttof(strA);
+            b = _ttof(strB);
+            double res = 0;
+
+            switch (op) {
+            case '+': res = a + b; break;
+            case '-': res = a - b; break;
+            case '*': res = a * b; break;
+            case '/':
+                if (b == 0) {
+                    MessageBox(_T("除零错误"));
+                    return;
+                }
+                res = a / b;
+                break;
+            }
+            sendStr.Format(_T("%s=%.2f"), exp, res);
+        }
     }
-    else
-    {
-        m_strSend = _T("");
-        UpdateData(FALSE);
+    else {
+        // --- 发送文本：直接发送原文 ---
+        sendStr = exp;
     }
+
+    // 发送
+    DWORD dwWrite;
+    CStringA sendAnsi(sendStr);
+    WriteFile(m_Com.GetComHandle(), sendAnsi, sendAnsi.GetLength(), &dwWrite, NULL);
+
+    m_strSend.Empty();
+    UpdateData(FALSE);
 }
 
 void CSerialPortDlg::OnBnClickedButtonQuit()
@@ -176,11 +209,64 @@ LRESULT CSerialPortDlg::OnReceiveMsg(WPARAM wParam, LPARAM lParam)
     char* buf = reinterpret_cast<char*>(wParam);
     DWORD len = static_cast<DWORD>(lParam);
 
-    CString strRecv(buf, len);
-    m_strReceive += strRecv;
-    UpdateData(FALSE);
+    // 转成字符串
+    CString strRecv(buf);
 
-    // 释放堆内存
+    // ===================== 自动判断：是表达式就计算，不是就直接显示 =====================
+    bool isExpression = false;
+    for (int i = 0; i < strRecv.GetLength(); i++) {
+        if (strRecv[i] == '+' || strRecv[i] == '-' || strRecv[i] == '*' || strRecv[i] == '/') {
+            isExpression = true;
+            break;
+        }
+    }
+
+    if (isExpression) {
+        // --- 是表达式：计算后显示 表达式=结果 ---
+        double a, b;
+        TCHAR op = 0;
+        int pos = -1;
+
+        for (int i = 0; i < strRecv.GetLength(); i++) {
+            if (strRecv[i] == '+' || strRecv[i] == '-' || strRecv[i] == '*' || strRecv[i] == '/') {
+                op = strRecv[i];
+                pos = i;
+                break;
+            }
+        }
+
+        if (pos != -1) {
+            CString strA = strRecv.Left(pos);
+            CString strB = strRecv.Mid(pos + 1);
+            a = _ttof(strA);
+            b = _ttof(strB);
+            double res = 0;
+
+            switch (op) {
+            case '+': res = a + b; break;
+            case '-': res = a - b; break;
+            case '*': res = a * b; break;
+            case '/':
+                if (b == 0) {
+                    m_strReceive += strRecv + _T("=除零错误\r\n");
+                    UpdateData(FALSE);
+                    delete[] buf;
+                    return 0;
+                }
+                res = a / b;
+                break;
+            }
+            CString show;
+            show.Format(_T("%s=%.2f\r\n"), strRecv, res);
+            m_strReceive += show;
+        }
+    }
+    else {
+        // --- 不是表达式：直接显示原文 ---
+        m_strReceive += strRecv + _T("\r\n");
+    }
+
+    UpdateData(FALSE);
     delete[] buf;
     return 0;
 }
