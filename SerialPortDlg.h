@@ -23,11 +23,14 @@ protected:
     afx_msg LRESULT OnReceiveMsg(WPARAM wParam, LPARAM lParam);
 
 private:
+    BOOL CalculateExpression(const CString& exp, double& outResult);
+
+private:
     HICON m_hIcon;
     CComboBox m_cboCom;
     CString m_strSend;
     CString m_strReceive;
     CComControl m_Com;
-    // 初始化线程指针，解决C26495
-    CWinThread* m_pReceiveThread = nullptr;
+    CWinThread* m_pReceiveThread;
+    BOOL m_bThreadRunning; // 线程终止标志
 };

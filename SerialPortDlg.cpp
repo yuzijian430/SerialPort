@@ -2,6 +2,8 @@
 #include "SerialPort.h"
 #include "SerialPortDlg.h"
 #include "afxdialogex.h"
+#include <ctype.h>
+#include <math.h>
 
 #ifdef _DEBUG
 #define new DEBUG_NEW
@@ -11,17 +13,21 @@ CSerialPortDlg::CSerialPortDlg(CWnd* pParent /*=nullptr*/)
     : CDialogEx(IDD_SERIALPORT_DIALOG, pParent)
     , m_strSend(_T(""))
     , m_strReceive(_T(""))
+    , m_pReceiveThread(nullptr)
+    , m_bThreadRunning(TRUE)
 {
     m_hIcon = AfxGetApp()->LoadIcon(IDR_MAINFRAME);
 }
 
 CSerialPortDlg::~CSerialPortDlg()
 {
+    // 先终止线程，再关闭串口，彻底释放
+    m_bThreadRunning = FALSE;
     if (m_pReceiveThread)
     {
-        m_Com.CloseConnection();
         WaitForSingleObject(m_pReceiveThread->m_hThread, 2000);
     }
+    m_Com.CloseConnection();
 }
 
 void CSerialPortDlg::DoDataExchange(CDataExchange* pDX)
@@ -44,18 +50,12 @@ END_MESSAGE_MAP()
 BOOL CSerialPortDlg::OnInitDialog()
 {
     CDialogEx::OnInitDialog();
-
     m_cboCom.AddString(_T("COM1"));
     m_cboCom.AddString(_T("COM2"));
     m_cboCom.SetCurSel(0);
 
-    if (!m_Com.OpenConnection())
-    {
-        MessageBox(_T("串口打开失败！"), _T("错误"), MB_OK);
-    }
-
-    m_pReceiveThread = AfxBeginThread(ReceiveThread, this);
-
+    // 启动接收线程
+    m_pReceiveThread = AfxBeginThread(ReceiveThread, this, 0, 0, 0, NULL);
     return TRUE;
 }
 
@@ -89,70 +89,132 @@ HCURSOR CSerialPortDlg::OnQueryDragIcon()
     return static_cast<HCURSOR>(m_hIcon);
 }
 
+BOOL CSerialPortDlg::CalculateExpression(const CString& exp, double& outResult)
+{
+    double numStack[100];
+    TCHAR opStack[100];
+    int nTop = -1, oTop = -1;
+    int len = exp.GetLength();
+    int i = 0;
+
+    while (i < len)
+    {
+        if (exp[i] == ' ') { i++; continue; }
+        if (_istdigit(exp[i]) || exp[i] == '.')
+        {
+            CString numStr;
+            while (i < len && (_istdigit(exp[i]) || exp[i] == '.'))
+                numStr += exp[i++];
+            numStack[++nTop] = _ttof(numStr);
+        }
+        else if (exp[i] == '(')
+        {
+            opStack[++oTop] = exp[i++];
+        }
+        else if (exp[i] == ')')
+        {
+            while (oTop >= 0 && opStack[oTop] != '(')
+            {
+                if (nTop < 1) return FALSE;
+                double b = numStack[nTop--];
+                double a = numStack[nTop--];
+                TCHAR op = opStack[oTop--];
+                if (op == '+') numStack[++nTop] = a + b;
+                else if (op == '-') numStack[++nTop] = a - b;
+                else if (op == '*') numStack[++nTop] = a * b;
+                else if (op == '/') { if (fabs(b) < 1e-6) return FALSE; numStack[++nTop] = a / b; }
+            }
+            if (oTop < 0 || opStack[oTop] != '(') return FALSE;
+            oTop--; i++;
+        }
+        else if (exp[i] == '+' || exp[i] == '-' || exp[i] == '*' || exp[i] == '/')
+        {
+            TCHAR curr = exp[i];
+            while (oTop >= 0 && opStack[oTop] != '(')
+            {
+                TCHAR top = opStack[oTop];
+                int pCurr = (curr == '*' || curr == '/') ? 2 : 1;
+                int pTop = (top == '*' || top == '/') ? 2 : 1;
+                if (pTop >= pCurr)
+                {
+                    if (nTop < 1) return FALSE;
+                    double b = numStack[nTop--];
+                    double a = numStack[nTop--];
+                    TCHAR op = opStack[oTop--];
+                    if (op == '+') numStack[++nTop] = a + b;
+                    else if (op == '-') numStack[++nTop] = a - b;
+                    else if (op == '*') numStack[++nTop] = a * b;
+                    else if (op == '/') { if (fabs(b) < 1e-6) return FALSE; numStack[++nTop] = a / b; }
+                }
+                else break;
+            }
+            opStack[++oTop] = curr; i++;
+        }
+        else i++;
+    }
+
+    while (oTop >= 0)
+    {
+        if (opStack[oTop] == '(') return FALSE;
+        if (nTop < 1) return FALSE;
+        double b = numStack[nTop--];
+        double a = numStack[nTop--];
+        TCHAR op = opStack[oTop--];
+        if (op == '+') numStack[++nTop] = a + b;
+        else if (op == '-') numStack[++nTop] = a - b;
+        else if (op == '*') numStack[++nTop] = a * b;
+        else if (op == '/') { if (fabs(b) < 1e-6) return FALSE; numStack[++nTop] = a / b; }
+    }
+
+    if (nTop == 0) { outResult = numStack[0]; return TRUE; }
+    return FALSE;
+}
+
+// ===================== 核心修改：Send按钮自动切换串口 =====================
 void CSerialPortDlg::OnBnClickedButtonSend()
 {
     UpdateData(TRUE);
 
-    if (!m_Com.IsConnected()) {
-        MessageBox(_T("串口未打开！"));
+    // 1. 获取当前选择的串口号
+    int nSel = m_cboCom.GetCurSel();
+    if (nSel < 0) { MessageBox(_T("请选择串口")); return; }
+
+    CString strCom;
+    m_cboCom.GetLBText(nSel, strCom);
+    int comId = _ttoi(strCom.Mid(3));
+
+    // 2. 关键：先彻底关闭旧串口，再打开新选择的串口
+    m_Com.CloseConnection();
+    m_Com.SetComId(comId);
+
+    if (!m_Com.OpenConnection())
+    {
+        MessageBox(_T("串口打开失败"));
         return;
     }
+
     if (m_strSend.IsEmpty()) return;
 
+    // 3. 表达式计算和发送
     CString exp = m_strSend;
     CString sendStr;
 
-    // ===================== 自动判断：表达式就计算，文本就直接发 =====================
-    bool isExpression = false;
-    for (int i = 0; i < exp.GetLength(); i++) {
-        if (exp[i] == '+' || exp[i] == '-' || exp[i] == '*' || exp[i] == '/') {
-            isExpression = true;
-            break;
-        }
-    }
-
-    if (isExpression) {
-        // --- 发送表达式：自动拼成 表达式=结果 ---
-        double a, b;
-        TCHAR op = 0;
-        int pos = -1;
-
-        for (int i = 0; i < exp.GetLength(); i++) {
-            if (exp[i] == '+' || exp[i] == '-' || exp[i] == '*' || exp[i] == '/') {
-                op = exp[i];
-                pos = i;
-                break;
-            }
+    bool isExpr = false;
+    for (int i = 0; i < exp.GetLength(); i++)
+        if (exp[i] == '+' || exp[i] == '-' || exp[i] == '*' || exp[i] == '/')
+        {
+            isExpr = true; break;
         }
 
-        if (pos != -1) {
-            CString strA = exp.Left(pos);
-            CString strB = exp.Mid(pos + 1);
-            a = _ttof(strA);
-            b = _ttof(strB);
-            double res = 0;
-
-            switch (op) {
-            case '+': res = a + b; break;
-            case '-': res = a - b; break;
-            case '*': res = a * b; break;
-            case '/':
-                if (b == 0) {
-                    MessageBox(_T("除零错误"));
-                    return;
-                }
-                res = a / b;
-                break;
-            }
+    if (isExpr)
+    {
+        double res;
+        if (CalculateExpression(exp, res))
             sendStr.Format(_T("%s=%.2f"), exp, res);
-        }
+        else { MessageBox(_T("表达式格式错误")); return; }
     }
-    else {
-        // --- 发送文本：直接发送原文 ---
-        sendStr = exp;
-    }
+    else sendStr = exp;
 
-    // 发送
     DWORD dwWrite;
     CStringA sendAnsi(sendStr);
     WriteFile(m_Com.GetComHandle(), sendAnsi, sendAnsi.GetLength(), &dwWrite, NULL);
@@ -163,44 +225,51 @@ void CSerialPortDlg::OnBnClickedButtonSend()
 
 void CSerialPortDlg::OnBnClickedButtonQuit()
 {
-    m_Com.CloseConnection();
+    m_bThreadRunning = FALSE;
     if (m_pReceiveThread)
     {
         WaitForSingleObject(m_pReceiveThread->m_hThread, 2000);
     }
+    m_Com.CloseConnection();
     CDialogEx::OnOK();
 }
 
+// ===================== 接收线程：彻底修复占用问题 =====================
 UINT CSerialPortDlg::ReceiveThread(LPVOID pParam)
 {
     CSerialPortDlg* pDlg = static_cast<CSerialPortDlg*>(pParam);
-    char buf[1024] = { 0 };
+    char buf[1024];
     DWORD dwRead = 0;
 
-    while (pDlg->m_Com.IsConnected())
+    while (pDlg->m_bThreadRunning)
     {
+        // 串口没打开时，循环等待，不占用资源
+        if (!pDlg->m_Com.IsConnected())
+        {
+            Sleep(100);
+            continue;
+        }
+
+        // 串口打开时，读取数据
         BOOL ret = ReadFile(
             pDlg->m_Com.GetComHandle(),
             buf,
             1023,
             &dwRead,
-            nullptr
+            NULL
         );
 
         if (ret && dwRead > 0)
         {
             buf[dwRead] = '\0';
-            // 堆上分配内存，避免栈覆盖，修复类型转换
             char* pBuf = new char[dwRead + 1];
             memcpy(pBuf, buf, dwRead + 1);
-            // 用PostMessage，避免SendMessage阻塞
-            pDlg->PostMessage(WM_USER + 1, reinterpret_cast<WPARAM>(pBuf), static_cast<LPARAM>(dwRead));
+            pDlg->PostMessage(WM_USER + 1, (WPARAM)pBuf, dwRead);
         }
 
         Sleep(50);
         ZeroMemory(buf, sizeof(buf));
     }
-
     return 0;
 }
 
@@ -209,64 +278,10 @@ LRESULT CSerialPortDlg::OnReceiveMsg(WPARAM wParam, LPARAM lParam)
     char* buf = reinterpret_cast<char*>(wParam);
     DWORD len = static_cast<DWORD>(lParam);
 
-    // 转成字符串
-    CString strRecv(buf);
-
-    // ===================== 自动判断：是表达式就计算，不是就直接显示 =====================
-    bool isExpression = false;
-    for (int i = 0; i < strRecv.GetLength(); i++) {
-        if (strRecv[i] == '+' || strRecv[i] == '-' || strRecv[i] == '*' || strRecv[i] == '/') {
-            isExpression = true;
-            break;
-        }
-    }
-
-    if (isExpression) {
-        // --- 是表达式：计算后显示 表达式=结果 ---
-        double a, b;
-        TCHAR op = 0;
-        int pos = -1;
-
-        for (int i = 0; i < strRecv.GetLength(); i++) {
-            if (strRecv[i] == '+' || strRecv[i] == '-' || strRecv[i] == '*' || strRecv[i] == '/') {
-                op = strRecv[i];
-                pos = i;
-                break;
-            }
-        }
-
-        if (pos != -1) {
-            CString strA = strRecv.Left(pos);
-            CString strB = strRecv.Mid(pos + 1);
-            a = _ttof(strA);
-            b = _ttof(strB);
-            double res = 0;
-
-            switch (op) {
-            case '+': res = a + b; break;
-            case '-': res = a - b; break;
-            case '*': res = a * b; break;
-            case '/':
-                if (b == 0) {
-                    m_strReceive += strRecv + _T("=除零错误\r\n");
-                    UpdateData(FALSE);
-                    delete[] buf;
-                    return 0;
-                }
-                res = a / b;
-                break;
-            }
-            CString show;
-            show.Format(_T("%s=%.2f\r\n"), strRecv, res);
-            m_strReceive += show;
-        }
-    }
-    else {
-        // --- 不是表达式：直接显示原文 ---
-        m_strReceive += strRecv + _T("\r\n");
-    }
-
+    CString strRecv(buf, len);
+    m_strReceive += strRecv + _T("\r\n");
     UpdateData(FALSE);
+
     delete[] buf;
     return 0;
 }

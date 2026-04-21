@@ -1,32 +1,24 @@
 #pragma once
-#include <windows.h>
 #include <afxwin.h>
 
 class CComControl
 {
 public:
     CComControl();
-    CComControl(BYTE bComId, BYTE bByteSize, BYTE bStopBits, BYTE bParity,
-        DWORD dwBaudRate, WORD fChEVL, char bEvtChar, DWORD fBinary);
-    ~CComControl();
+    virtual ~CComControl();
 
     BOOL OpenConnection();
-    BOOL SetupConnection();
     void CloseConnection();
-    // 声明必须带const，和cpp实现完全一致
     HANDLE GetComHandle() const;
     BOOL IsConnected() const;
+    void SetComId(BYTE comId);
 
-private:
-    HANDLE m_hCom = INVALID_HANDLE_VALUE;  // 初始化，解决C26495
-    BYTE m_bComId = 1;
-    BYTE m_bByteSize = 8;
-    BYTE m_bStopBits = ONESTOPBIT;
-    BYTE m_bParity = NOPARITY;
-    DWORD m_dwBaudRate = CBR_9600;
-    char m_bEvtChar = 0;
-    BOOL m_fBinary = TRUE;
-    BOOL m_bConnected = FALSE;
-    BOOL m_fXonXoff = FALSE;
-    BYTE m_bFlowCtrl = 0;  // 初始化，解决C26495
+protected:
+    HANDLE m_hCom;
+    BYTE m_bComId;
+    BYTE m_bByteSize;
+    BYTE m_bStopBits;
+    BYTE m_bParity;
+    DWORD m_dwBaudRate;
+    BOOL m_bConnected;
 };
