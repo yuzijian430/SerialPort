@@ -278,8 +278,44 @@ LRESULT CSerialPortDlg::OnReceiveMsg(WPARAM wParam, LPARAM lParam)
     char* buf = reinterpret_cast<char*>(wParam);
     DWORD len = static_cast<DWORD>(lParam);
 
+    // 1. 先把收到的数据转成CString
     CString strRecv(buf, len);
-    m_strReceive += strRecv + _T("\r\n");
+    strRecv.Trim(); // 去掉首尾空格、换行
+
+    // 2. 判断是不是表达式（有没有+-*/）
+    bool isExpr = false;
+    for (int i = 0; i < strRecv.GetLength(); i++)
+    {
+        if (strRecv[i] == '+' || strRecv[i] == '-' || strRecv[i] == '*' || strRecv[i] == '/')
+        {
+            isExpr = true;
+            break;
+        }
+    }
+
+    CString displayStr;
+    if (isExpr)
+    {
+        // 3. 如果是表达式，计算结果
+        double res;
+        if (CalculateExpression(strRecv, res))
+        {
+            displayStr.Format(_T("%s=%.2f"), strRecv, res);
+        }
+        else
+        {
+            // 表达式格式错误，原样显示
+            displayStr = strRecv + _T("（表达式错误）");
+        }
+    }
+    else
+    {
+        // 不是表达式，直接显示
+        displayStr = strRecv;
+    }
+
+    // 4. 追加到接收框，换行
+    m_strReceive += displayStr + _T("\r\n");
     UpdateData(FALSE);
 
     delete[] buf;
